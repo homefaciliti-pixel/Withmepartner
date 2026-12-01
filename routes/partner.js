@@ -130,7 +130,7 @@ const handleIncomingUserRequest = async (req, res) => {
   );
   const paymentStatus = isPaid ? 'PAID' : (requestPayload.payment_status || 'PENDING');
   const status = isPaid ? 'CONFIRMED' : 'PENDING';
-  const isAccepted = isPaid ? 1 : 0;
+  const isAccepted = requestPayload.is_accepted !== undefined ? (requestPayload.is_accepted ? 1 : 0) : 0;
   const message = requestPayload.message || (isPaid ? 'Payment completed. Meetup confirmed.' : 'Meetup request received.');
 
   console.log(`[PARTNER REQUEST] Incoming sync: requestId=${requestId}, bookingId=${bookingId}, partnerId=${partnerId}, partnerName=${partnerName}, customerName=${customerName}, userId=${userId}, status=${status}, is_paid=${isPaid ? 1 : 0}`);
@@ -212,8 +212,7 @@ const handleIncomingUserRequest = async (req, res) => {
         SET 
           payment_status = 'PAID',
           is_paid = 1,
-          status = 'CONFIRMED',
-          is_accepted = 1,
+          status = CASE WHEN status = 'ACCEPTED' THEN 'ACCEPTED' ELSE 'CONFIRMED' END,
           payment_id = COALESCE(?, payment_id),
           partner_id = CASE WHEN (partner_id IS NULL OR partner_id = '') AND ? != '' THEN ? ELSE partner_id END,
           partner_name = CASE WHEN (partner_name IS NULL OR partner_name = '') AND ? != '' THEN ? ELSE partner_name END,
@@ -364,7 +363,7 @@ const handleIncomingUserBooking = async (req, res) => {
   );
   const paymentStatus = isPaid ? 'PAID' : (bookingPayload.payment_status || 'PENDING');
   const status = isPaid ? 'CONFIRMED' : 'PENDING';
-  const isAccepted = isPaid ? 1 : 0;
+  const isAccepted = bookingPayload.is_accepted !== undefined ? (bookingPayload.is_accepted ? 1 : 0) : 0;
 
   console.log(`[PARTNER BOOKING] Incoming sync: bookingId=${bookingId}, requestId=${requestId}, partnerId=${partnerId}, partnerName=${partnerName}, customerName=${customerName}, userId=${userId}, status=${status}, is_paid=${isPaid ? 1 : 0}`);
 
@@ -449,8 +448,7 @@ const handleIncomingUserBooking = async (req, res) => {
         SET 
           payment_status = 'PAID',
           is_paid = 1,
-          status = 'CONFIRMED',
-          is_accepted = 1,
+          status = CASE WHEN status = 'ACCEPTED' THEN 'ACCEPTED' ELSE 'CONFIRMED' END,
           payment_id = COALESCE(?, payment_id),
           partner_id = CASE WHEN (partner_id IS NULL OR partner_id = '') AND ? != '' THEN ? ELSE partner_id END,
           partner_name = CASE WHEN (partner_name IS NULL OR partner_name = '') AND ? != '' THEN ? ELSE partner_name END,
@@ -612,7 +610,7 @@ const handlePaymentSuccessWebhook = async (req, res) => {
     // 1. Update withme_partner_requests
     const [reqUpdate] = await db.query(
       `UPDATE withme_partner_requests 
-       SET payment_status = 'PAID', is_paid = 1, status = 'CONFIRMED', is_accepted = 1, payment_id = COALESCE(?, payment_id), updated_at = NOW()
+       SET payment_status = 'PAID', is_paid = 1, status = CASE WHEN status = 'ACCEPTED' THEN 'ACCEPTED' ELSE 'CONFIRMED' END, payment_id = COALESCE(?, payment_id), updated_at = NOW()
        WHERE (booking_id IS NOT NULL AND booking_id != '' AND booking_id = ?)
           OR (request_id IS NOT NULL AND request_id != '' AND request_id = ?)`,
       [paymentId, bookingId, requestId]
@@ -829,7 +827,7 @@ router.get('/home', authenticateToken, async (req, res) => {
       .filter(r => {
         const s = String(r.status || 'PENDING').toUpperCase();
         const accepted = Number(r.is_accepted !== undefined ? r.is_accepted : (s === 'ACCEPTED' ? 1 : 0));
-        return accepted === 0 && ['PENDING', 'PENDING_CONFIRMATION', 'NEW', 'PAID'].includes(s);
+        return accepted === 0 && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(s);
       })
       .map(r => {
         const isPaid =
@@ -1065,7 +1063,7 @@ const handleGetAllPartnerRequests = async (req, res) => {
     if (filterStatus) {
       const fs = String(filterStatus).toUpperCase();
       if (fs === 'PENDING') {
-        filtered = dbRequests.filter(r => Number(r.is_accepted || 0) === 0 && ['PENDING', 'PENDING_CONFIRMATION', 'NEW', 'PAID'].includes(String(r.status || 'PENDING').toUpperCase()));
+        filtered = dbRequests.filter(r => Number(r.is_accepted || 0) === 0 && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(String(r.status || 'PENDING').toUpperCase()));
       } else if (fs === 'ACCEPTED') {
         filtered = dbRequests.filter(r => Number(r.is_accepted || 0) === 1 || String(r.status).toUpperCase() === 'ACCEPTED');
       } else if (fs === 'REJECTED' || fs === 'DECLINED') {

@@ -1174,11 +1174,14 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
       ((r.is_paid == 1 || r.is_paid === true || r.is_paid === '1') && String(r.payment_status).toUpperCase() === 'PAID') ||
       ((r.b_is_paid == 1 || r.b_is_paid === true || r.b_is_paid === '1') && String(r.b_payment_status).toUpperCase() === 'PAID')
     );
-    const isAcc = isPaid ? 1 : (r.is_accepted !== undefined ? Number(r.is_accepted) : (r.status === 'ACCEPTED' || r.status === 'CONFIRMED' ? 1 : 0));
+    const rawStatus = String(r.status || 'PENDING').toUpperCase();
+    const isAcc = (r.is_accepted !== undefined && r.is_accepted !== null)
+      ? Number(r.is_accepted)
+      : (rawStatus === 'ACCEPTED' ? 1 : 0);
     const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
     const custName = r.customer_name || r.u_name || r.sender_name || r.user_name || r.name || 'User';
     const partName = r.partner_name || '';
-    const finalStatus = isPaid ? 'CONFIRMED' : (r.status || (isAcc ? 'ACCEPTED' : 'PENDING'));
+    const finalStatus = r.status || (isAcc === 1 ? 'ACCEPTED' : 'PENDING');
     const photoUrl = r.resolved_sender_avatar || r.sender_avatar || '';
     const senderObj = {
       id: r.user_id,
@@ -1269,7 +1272,7 @@ async function savePartnerRequestToMysql(requestData) {
   const status = (rawStatus && ['ACCEPTED', 'REJECTED', 'DECLINED'].includes(rawStatus))
     ? rawStatus
     : (rawStatus === 'CONFIRMED' ? 'CONFIRMED' : 'PENDING');
-  const isAccepted = (status === 'ACCEPTED' || status === 'CONFIRMED') ? 1 : (requestData.is_accepted ? 1 : 0);
+  const isAccepted = status === 'ACCEPTED' ? 1 : (requestData.is_accepted ? 1 : 0);
 
   // Resolve partner_id to canonical DB identifier
   const resolvedPartnerId = await resolvePartnerCanonicalId(rawPartnerId);
