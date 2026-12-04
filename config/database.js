@@ -1,5 +1,91 @@
 require('dotenv').config();
 const mysql = require('mysql2/promise');
+const { isGenuinePaidRecord } = require('../services/paymentVerificationService');
+
+/**
+ * Get current date and time in Indian Standard Time (Asia/Kolkata, UTC+05:30)
+ */
+function getISTNow() {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  const date = ist.toISOString().split('T')[0]; // YYYY-MM-DD
+  const minutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  return { date, minutes, istMs: ist.getTime() };
+}
+
+/**
+ * Normalize various date formats into YYYY-MM-DD
+ */
+function normalizeDateString(dateVal) {
+  if (!dateVal) return '';
+  if (dateVal instanceof Date && !isNaN(dateVal.getTime())) {
+    const ist = new Date(dateVal.getTime() + 5.5 * 60 * 60 * 1000);
+    return ist.toISOString().split('T')[0];
+  }
+  const s = String(dateVal).trim();
+  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  const dmyMatch = s.match(/^(\d{2})[-/](\d{2})[-/](\d{4})$/);
+  if (dmyMatch) return `${dmyMatch[3]}-${dmyMatch[2]}-${dmyMatch[1]}`;
+  return '';
+}
+
+/**
+ * Parse 12-hour ("08:20 PM") or 24-hour ("20:20") time string into minutes since midnight
+ */
+function parseTimeToMinutes(timeStr) {
+  if (!timeStr) return -1;
+  const s = String(timeStr).trim();
+  const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (m12) {
+    let hrs = parseInt(m12[1], 10);
+    const mins = parseInt(m12[2], 10);
+    const period = m12[3].toUpperCase();
+    if (period === 'PM' && hrs !== 12) hrs += 12;
+    if (period === 'AM' && hrs === 12) hrs = 0;
+    return hrs * 60 + mins;
+  }
+  const m24 = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m24) {
+    const hrs = parseInt(m24[1], 10);
+    const mins = parseInt(m24[2], 10);
+    if (hrs >= 0 && hrs <= 23 && mins >= 0 && mins <= 59) {
+      return hrs * 60 + mins;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Check if a booking date + time is upcoming in IST (Asia/Kolkata)
+ */
+function isBookingUpcomingIST(dateVal, timeStr) {
+  const normDate = normalizeDateString(dateVal);
+  if (!normDate) return false;
+  const istNow = getISTNow();
+  if (normDate > istNow.date) return true;
+  if (normDate < istNow.date) return false;
+  const bookingMins = parseTimeToMinutes(timeStr);
+  if (bookingMins < 0) return true;
+  return bookingMins >= istNow.minutes;
+}
+
+/**
+ * Check if chat is still active (unlocked for upcoming bookings and up to 24 hours after meetup time in IST)
+ */
+function isChatActiveIST(dateVal, timeStr) {
+  const normDate = normalizeDateString(dateVal);
+  if (!normDate) return true;
+  const bookingMins = parseTimeToMinutes(timeStr);
+  const hrs = bookingMins >= 0 ? Math.floor(bookingMins / 60) : 23;
+  const mins = bookingMins >= 0 ? bookingMins % 60 : 59;
+  const hh = String(hrs).padStart(2, '0');
+  const mm = String(mins).padStart(2, '0');
+  const bookingIstMs = Date.parse(`${normDate}T${hh}:${mm}:00.000Z`);
+  if (isNaN(bookingIstMs)) return true;
+  const istNow = getISTNow();
+  // Chat remains open until 24 hours after the scheduled meetup time in IST
+  return istNow.istMs <= (bookingIstMs + 24 * 60 * 60 * 1000);
+}
 
 let pool = null;
 
@@ -1170,10 +1256,17 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
   }
 
   return rows.map(r => {
-    const isPaid = Boolean(
-      ((r.is_paid == 1 || r.is_paid === true || r.is_paid === '1') && String(r.payment_status).toUpperCase() === 'PAID') ||
-      ((r.b_is_paid == 1 || r.b_is_paid === true || r.b_is_paid === '1') && String(r.b_payment_status).toUpperCase() === 'PAID')
-    );
+    const effectivePaymentId = (r.payment_id && String(r.payment_id).trim() !== '') ? r.payment_id : (r.b_payment_id || null);
+    const effectiveIsPaid = (r.is_paid == 1 || r.is_paid === true || r.is_paid === '1' || r.b_is_paid == 1 || r.b_is_paid === true || r.b_is_paid === '1') ? 1 : 0;
+    const effectivePayStatus = String(r.payment_status || '').toUpperCase() === 'PAID'
+      ? 'PAID'
+      : (String(r.b_payment_status || '').toUpperCase() === 'PAID' ? 'PAID' : (r.payment_status || 'PENDING'));
+    const isPaid = isGenuinePaidRecord({
+      is_paid: effectiveIsPaid,
+      payment_status: effectivePayStatus,
+      status: r.status,
+      payment_id: effectivePaymentId
+    });
     const rawStatus = String(r.status || 'PENDING').toUpperCase();
     const isAcc = (r.is_accepted !== undefined && r.is_accepted !== null)
       ? Number(r.is_accepted)
@@ -1182,6 +1275,7 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
     const custName = r.customer_name || r.u_name || r.sender_name || r.user_name || r.name || 'User';
     const partName = r.partner_name || '';
     const finalStatus = r.status || (isAcc === 1 ? 'ACCEPTED' : 'PENDING');
+    const chatActive = isPaid && isChatActiveIST(r.date, r.time) && !['REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(rawStatus);
     const photoUrl = r.resolved_sender_avatar || r.sender_avatar || '';
     const senderObj = {
       id: r.user_id,
@@ -1214,8 +1308,8 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
       id_verified: 1,
       selfie_verified: 1,
       interest: r.activity || 'Coffee',
-      date_time: `${r.date || new Date().toISOString().split('T')[0]} ${r.time || '06:00 PM'}`,
-      date: r.date || new Date().toISOString().split('T')[0],
+      date_time: `${r.date || getISTNow().date} ${r.time || '06:00 PM'}`,
+      date: r.date || getISTNow().date,
       time: r.time || '06:00 PM',
       location: r.location || 'Jaipur',
       price: r.price || 1,
@@ -1226,11 +1320,11 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
       is_paid: isPaid,
       isPaid: isPaid,
       is_payment_completed: isPaid,
-      payment_id: r.payment_id || r.b_payment_id || null,
-      can_chat: isPaid,
+      payment_id: effectivePaymentId,
+      can_chat: chatActive,
       can_pay: Boolean(!isPaid && isAcc === 1),
-      chat_status: isPaid ? 'UNLOCKED' : 'LOCKED',
-      badge: isPaid ? 'Payment Received - Chat Open' : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
+      chat_status: !isPaid ? 'LOCKED' : (chatActive ? 'UNLOCKED' : 'EXPIRED'),
+      badge: isPaid ? (chatActive ? 'Payment Received - Chat Open' : 'Payment Received - Chat Expired') : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
       message: r.message,
       actions: isAcc === 1 ? [] : ['ACCEPT', 'REJECT'],
       activity: {
@@ -1307,7 +1401,7 @@ async function savePartnerRequestToMysql(requestData) {
       is_accepted = VALUES(is_accepted),
       payment_status = VALUES(payment_status),
       is_paid = VALUES(is_paid),
-      payment_id = VALUES(payment_id),
+      payment_id = COALESCE(VALUES(payment_id), payment_id),
       updated_at = NOW()`,
     [reqId, bId, userId, resolvedPartnerId, partnerName, custName, custName, senderPhone, senderAvatar, activity, date, time, location, message, price, status, isAccepted, paymentStatus, isPaid ? 1 : 0, paymentId]
   );
@@ -1355,43 +1449,67 @@ async function fetchPartnerBookingsFromMysql(partnerId, statusFilter, options = 
 
   // Exclude unpaid, failed, and dummy data unless explicitly requested
   if (!options.includeUnpaid) {
-    conditions.push("b.is_paid = 1");
-    conditions.push("UPPER(b.payment_status) = 'PAID'");
+    conditions.push("((b.is_paid = 1 AND UPPER(b.payment_status) = 'PAID') OR (r.is_paid = 1 AND UPPER(r.payment_status) = 'PAID'))");
     conditions.push("b.status NOT IN ('Cancelled', 'CANCELLED', 'PAYMENT_FAILED', 'DUMMY_DATA')");
   }
 
-  if (statusFilter && statusFilter !== 'all') {
+  const normalizedFilter = statusFilter ? String(statusFilter).trim().toLowerCase() : 'all';
+  if (normalizedFilter && !['all', 'upcoming', 'past', 'history', 'completed'].includes(normalizedFilter)) {
     conditions.push("LOWER(b.status) = LOWER(?)");
     params.push(statusFilter);
   }
 
   const sql = `
     SELECT b.*,
+           r.payment_id AS r_payment_id,
+           r.is_paid AS r_is_paid,
+           r.payment_status AS r_payment_status,
            COALESCE(NULLIF(b.profile_image, ''), NULLIF(u.profile_image, ''), NULLIF(u.image, ''), '') AS resolved_profile_image,
            u.name AS u_name
     FROM withme_partner_bookings b
+    LEFT JOIN withme_partner_requests r ON (
+      (b.request_id IS NOT NULL AND b.request_id != '' AND b.request_id = r.request_id)
+      OR (b.booking_id IS NOT NULL AND b.booking_id != '' AND b.booking_id = r.booking_id)
+    )
     LEFT JOIN users u ON (b.user_id = u.id OR u.id = REPLACE(b.user_id, 'usr_', ''))
     WHERE ${conditions.join(" AND ")} 
     ORDER BY b.created_at DESC LIMIT 200
   `;
 
-  console.log(`[WithMe DB] fetchPartnerBookings partnerId=${pId}, checking IDs: [${idList.join(', ')}], includeUnpaid=${Boolean(options.includeUnpaid)}`);
+  console.log(`[WithMe DB] fetchPartnerBookings partnerId=${pId}, checking IDs: [${idList.join(', ')}], statusFilter=${normalizedFilter}, includeUnpaid=${Boolean(options.includeUnpaid)}`);
 
   const [rows] = await db.query(sql, params);
   if (!rows || rows.length === 0) {
     return [];
   }
-  return rows.map(r => {
-    const isPaid = Boolean(
-      (r.is_paid == 1 || r.is_paid === true || r.is_paid === '1') &&
-      String(r.payment_status).toUpperCase() === 'PAID' &&
-      r.payment_id && String(r.payment_id).trim() !== '' && !String(r.payment_id).startsWith('dummy_')
-    );
-    const isAcc = isPaid ? 1 : (r.is_accepted !== undefined ? Number(r.is_accepted) : (['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(String(r.status).toUpperCase()) ? 1 : 0));
+
+  const mapped = rows.map(r => {
+    const effectivePaymentId = (r.payment_id && String(r.payment_id).trim() !== '') ? r.payment_id : (r.r_payment_id || null);
+    const effectiveIsPaid = (r.is_paid == 1 || r.is_paid === true || r.is_paid === '1' || r.r_is_paid == 1 || r.r_is_paid === true || r.r_is_paid === '1') ? 1 : 0;
+    const effectivePayStatus = String(r.payment_status || '').toUpperCase() === 'PAID'
+      ? 'PAID'
+      : (String(r.r_payment_status || '').toUpperCase() === 'PAID' ? 'PAID' : (r.payment_status || 'PENDING'));
+
+    const isPaid = isGenuinePaidRecord({
+      is_paid: effectiveIsPaid,
+      payment_status: effectivePayStatus,
+      status: r.status,
+      payment_id: effectivePaymentId
+    });
+
+    const rawStatus = String(r.status || 'Upcoming').toUpperCase();
+    const isAcc = r.is_accepted !== undefined && r.is_accepted !== null
+      ? Number(r.is_accepted)
+      : (['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(rawStatus) ? 1 : 0);
     const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
     const custName = r.customer_name || r.u_name || r.user_name || r.sender_name || r.name || 'User';
     const partName = r.partner_name || '';
     const photoUrl = r.resolved_profile_image || r.profile_image || '';
+    const bookingDate = normalizeDateString(r.date) || getISTNow().date;
+    const bookingTime = r.time || '06:00 PM';
+    const isUpcoming = isBookingUpcomingIST(bookingDate, bookingTime);
+    const chatActive = isPaid && isChatActiveIST(bookingDate, bookingTime) && !['CANCELLED', 'REJECTED', 'DECLINED', 'PAYMENT_FAILED'].includes(rawStatus);
+
     const senderObj = {
       id: r.user_id,
       user_id: r.user_id,
@@ -1405,7 +1523,7 @@ async function fetchPartnerBookingsFromMysql(partnerId, statusFilter, options = 
     return {
       booking_id: r.booking_id,
       request_id: r.request_id || null,
-      payment_id: r.payment_id || null,
+      payment_id: effectivePaymentId,
       partner_id: r.partner_id,
       partner_name: partName,
       user_id: r.user_id,
@@ -1423,29 +1541,46 @@ async function fetchPartnerBookingsFromMysql(partnerId, statusFilter, options = 
       interest: r.activity || 'Coffee',
       activity: r.activity || 'Coffee',
       location: r.location || 'Jaipur',
-      date: r.date || new Date().toISOString().split('T')[0],
-      time: r.time || '06:00 PM',
-      status: isPaid ? 'CONFIRMED' : (r.status || 'Upcoming'),
+      date: bookingDate,
+      time: bookingTime,
+      status: isPaid ? (r.status || 'CONFIRMED') : (r.status || 'Upcoming'),
       is_accepted: isAcc,
+      is_upcoming_ist: isUpcoming,
       price: r.price || 1,
       currency: r.currency || 'INR',
       payment_status: payStatus,
       is_paid: isPaid,
       isPaid: isPaid,
       is_payment_completed: isPaid,
-      can_chat: isPaid,
+      can_chat: chatActive,
       can_pay: Boolean(!isPaid && isAcc === 1),
-      chat_status: isPaid ? 'UNLOCKED' : 'LOCKED',
-      badge: isPaid ? 'Payment Received - Chat Open' : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
+      chat_status: !isPaid ? 'LOCKED' : (chatActive ? 'UNLOCKED' : 'EXPIRED'),
+      badge: isPaid ? (chatActive ? 'Payment Received - Chat Open' : 'Payment Received - Chat Expired') : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
       meeting_info: {
-        date: r.date || new Date().toISOString().split('T')[0],
-        time: r.time || '06:00 PM',
+        date: bookingDate,
+        time: bookingTime,
         location: r.location || 'Jaipur',
         place: r.location || 'Jaipur',
         activity: r.activity || 'Coffee'
       }
     };
   });
+
+  const paidFiltered = options.includeUnpaid ? mapped : mapped.filter(b => b.is_paid === true);
+
+  if (normalizedFilter === 'upcoming') {
+    return paidFiltered.filter(b => {
+      const s = String(b.status || '').toUpperCase();
+      return b.is_accepted === 1 && ['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && b.is_upcoming_ist === true;
+    });
+  }
+  if (['past', 'history', 'completed'].includes(normalizedFilter)) {
+    return paidFiltered.filter(b => {
+      const s = String(b.status || '').toUpperCase();
+      return s === 'COMPLETED' || (['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && !b.is_upcoming_ist);
+    });
+  }
+  return paidFiltered;
 }
 
 /**
@@ -1520,7 +1655,7 @@ async function savePartnerBookingToMysql(bookingData) {
       status = VALUES(status),
       is_accepted = VALUES(is_accepted),
       is_paid = VALUES(is_paid),
-      payment_id = VALUES(payment_id),
+      payment_id = COALESCE(VALUES(payment_id), payment_id),
       updated_at = NOW()`,
     [bId, requestId, userId, resolvedPartnerId, partnerName, custName, custPhone, profileImage, activity, date, time, location, price, currency, paymentStatus, status, isAccepted, isPaid ? 1 : 0, paymentId]
   );
@@ -1614,5 +1749,10 @@ module.exports = {
   calculateAge,
   getPartnerIdSet,
   isPartnerOwner,
-  resolvePartnerCanonicalId
+  resolvePartnerCanonicalId,
+  getISTNow,
+  normalizeDateString,
+  parseTimeToMinutes,
+  isBookingUpcomingIST,
+  isChatActiveIST
 };

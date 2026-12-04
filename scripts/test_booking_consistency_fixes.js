@@ -1,0 +1,333 @@
+const assert = require('assert');
+const express = require('express');
+const http = require('http');
+const mysql = require('mysql2/promise');
+
+const mockPartner = {
+  id: 10383,
+  user_id: 'usr_68804',
+  partner_id: 'usr_68804',
+  name: 'Vanshika',
+  mobile_number: '9147258369',
+  is_verified: 1,
+  is_approved: 1,
+  status: 'ACTIVE',
+  photos: '[]'
+};
+
+const mockOtherPartner = {
+  id: 102,
+  user_id: 'usr_102',
+  partner_id: 'usr_102',
+  name: 'Anjali Sharma',
+  mobile_number: '9876543211',
+  is_verified: 1,
+  is_approved: 1,
+  status: 'ACTIVE',
+  photos: '[]'
+};
+
+const istNowMs = Date.now() + 5.5 * 60 * 60 * 1000;
+const tomorrowIst = new Date(istNowMs + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+const mockRequestsTable = [
+  {
+    id: 89,
+    request_id: 'req_b_BK327811',
+    booking_id: 'BK327811',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    sender_name: 'raja',
+    customer_name: 'raja',
+    activity: 'Coffee',
+    date: '2026-11-26',
+    time: '20:20',
+    location: 'Cafe',
+    price: 1,
+    status: 'ACCEPTED',
+    is_accepted: 1,
+    is_paid: 1,
+    payment_status: 'PAID',
+    payment_id: 'pay_eDKgsTpQTlgsLE',
+    b_is_paid: 1,
+    b_payment_status: 'PAID',
+    b_payment_id: null,
+    resolved_sender_avatar: 'https://withmeapi-userapp.onrender.com/uploads/profile-1795683950918-87564274.jpg',
+    u_name: 'raja'
+  },
+  {
+    id: 90,
+    request_id: 'req_b_BK990001',
+    booking_id: 'BK990001',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    sender_name: 'raja',
+    customer_name: 'raja',
+    activity: 'Dinner',
+    date: tomorrowIst,
+    time: '20:00',
+    location: 'Jaipur',
+    price: 500,
+    status: 'CONFIRMED',
+    is_accepted: 0,
+    is_paid: 1,
+    payment_status: 'PAID',
+    payment_id: 'pay_FutureReq001',
+    b_is_paid: null,
+    b_payment_status: null,
+    b_payment_id: null,
+    resolved_sender_avatar: '',
+    u_name: 'raja'
+  }
+];
+
+const mockBookingsTable = [
+  {
+    id: 127,
+    booking_id: 'BK327811',
+    request_id: 'req_b_BK327811',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    customer_name: 'raja',
+    activity: 'Coffee',
+    date: '2026-11-26',
+    time: '20:20',
+    location: 'Cafe',
+    price: 1,
+    status: 'CONFIRMED',
+    is_accepted: 1,
+    is_paid: 1,
+    payment_status: 'PAID',
+    payment_id: null,
+    r_payment_id: 'pay_eDKgsTpQTlgsLE',
+    r_is_paid: 1,
+    r_payment_status: 'PAID',
+    resolved_profile_image: 'https://withmeapi-userapp.onrender.com/uploads/profile-1795683950918-87564274.jpg',
+    u_name: 'raja'
+  },
+  {
+    id: 128,
+    booking_id: 'BK990002',
+    request_id: 'req_b_BK990002',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    customer_name: 'raja',
+    activity: 'Movie',
+    date: tomorrowIst,
+    time: '19:00',
+    location: 'Mall',
+    price: 300,
+    status: 'CONFIRMED',
+    is_accepted: 1,
+    is_paid: 1,
+    payment_status: 'PAID',
+    payment_id: 'pay_FutureBk002',
+    r_payment_id: 'pay_FutureBk002',
+    r_is_paid: 1,
+    r_payment_status: 'PAID',
+    resolved_profile_image: '',
+    u_name: 'raja'
+  },
+  {
+    id: 129,
+    booking_id: 'BK990003',
+    request_id: 'req_b_BK990003',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    customer_name: 'raja',
+    activity: 'Coffee',
+    date: tomorrowIst,
+    time: '18:00',
+    location: 'Cafe',
+    price: 100,
+    status: 'PENDING',
+    is_accepted: 0,
+    is_paid: 0,
+    payment_status: 'PENDING',
+    payment_id: null,
+    r_payment_id: null,
+    r_is_paid: 0,
+    r_payment_status: 'PENDING',
+    resolved_profile_image: '',
+    u_name: 'raja'
+  }
+];
+
+const fakePool = {
+  async getConnection() {
+    return {
+      async query() { return [[]]; },
+      release() {}
+    };
+  },
+  async query(sql, params = []) {
+    const q = sql.replace(/\s+/g, ' ').trim();
+    if (q.includes('FROM withme_partners')) {
+      const pStr = JSON.stringify(params);
+      if (pStr.includes('68804')) return [[mockPartner]];
+      if (pStr.includes('102')) return [[mockOtherPartner]];
+      return [[]];
+    }
+    if (q.includes('FROM withme_partner_requests r') && q.includes('LEFT JOIN withme_partner_bookings')) {
+      return [mockRequestsTable];
+    }
+    if (q.includes('FROM withme_partner_bookings b') && q.includes('LEFT JOIN withme_partner_requests')) {
+      return [mockBookingsTable];
+    }
+    if (q.startsWith('SELECT * FROM withme_partner_bookings WHERE booking_id = ?')) {
+      const id = String(params[0]);
+      const found = mockBookingsTable.find(b => b.booking_id === id || String(b.id) === id);
+      return [found ? [found] : []];
+    }
+    if (q.startsWith('SELECT * FROM withme_partner_requests WHERE request_id = ?')) {
+      const id = String(params[0]);
+      const found = mockRequestsTable.find(r => r.request_id === id || r.booking_id === id);
+      return [found ? [found] : []];
+    }
+    if (q.includes('FROM withme_partner_requests WHERE (request_id IS NOT NULL')) {
+      const [reqId, bkId] = params;
+      const found = mockRequestsTable.find(r => (reqId && r.request_id === reqId) || (bkId && r.booking_id === bkId));
+      return [found ? [found] : []];
+    }
+    if (q.includes('FROM withme_partner_bookings WHERE booking_id = ? LIMIT 1')) {
+      const found = mockBookingsTable.find(b => b.booking_id === params[0]);
+      return [found ? [found] : []];
+    }
+    if (q.includes('FROM users WHERE id = ?')) {
+      return [[{ id: 1000007, name: 'raja', profile_image: 'https://withmeapi-userapp.onrender.com/uploads/profile-1795683950918-87564274.jpg' }]];
+    }
+    if (q.includes('FROM withme_partner_transactions')) {
+      return [[]];
+    }
+    return [[{ affectedRows: 1 }]];
+  }
+};
+
+// Mock mysql2/promise BEFORE requiring config/database or routes/partner
+mysql.createPool = () => fakePool;
+
+const { generateTokens } = require('../middleware/auth');
+const partnerRoutes = require('../routes/partner');
+
+async function runTests() {
+  const app = express();
+  app.use(express.json());
+  app.use('/partner', partnerRoutes);
+
+  const server = http.createServer(app);
+  await new Promise(resolve => server.listen(0, resolve));
+  const port = server.address().port;
+  const BASE = `http://127.0.0.1:${port}`;
+
+  const token68804 = generateTokens('usr_68804').token;
+  const token102 = generateTokens('usr_102').token;
+
+  const results = [];
+  function record(name, status, httpCode, detail) {
+    results.push({ name, status, httpCode, detail });
+    console.log(`${status === 'PASS' ? '✅' : '❌'} [${status}] ${name} (HTTP ${httpCode}) — ${detail}`);
+  }
+
+  try {
+    // TEST 1: GET /partner/home
+    const homeRes = await fetch(`${BASE}/partner/home`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const homeData = await homeRes.json();
+    assert.strictEqual(homeRes.status, 200);
+    const homeUp = homeData.data.upcoming_bookings;
+    const homeNew = homeData.data.new_requests;
+    assert.strictEqual(homeUp.some(b => b.booking_id === 'BK327811'), false, 'Past BK327811 must NOT be in upcoming_bookings');
+    assert.strictEqual(homeUp.some(b => b.booking_id === 'BK990002'), true, 'Future BK990002 MUST be in upcoming_bookings');
+    assert.strictEqual(homeNew.some(r => r.request_id === 'req_b_BK990001'), true, 'Unaccepted paid req_b_BK990001 MUST be in new_requests');
+    const bk990002Home = homeUp.find(b => b.booking_id === 'BK990002');
+    assert.strictEqual(bk990002Home.is_paid, true);
+    assert.strictEqual(bk990002Home.can_chat, true);
+    assert.strictEqual(bk990002Home.chat_status, 'UNLOCKED');
+    assert.strictEqual(bk990002Home.payment_id, 'pay_FutureBk002');
+    record('GET /partner/home (IST filter + chat unlock + new_requests)', 'PASS', homeRes.status, `upcoming=${homeUp.length}, new_requests=${homeNew.length}, can_chat=${bk990002Home.can_chat}, chat_status=${bk990002Home.chat_status}`);
+
+    // TEST 2: GET /partner/bookings?status=Upcoming
+    const upRes = await fetch(`${BASE}/partner/bookings?status=Upcoming`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const upData = await upRes.json();
+    assert.strictEqual(upRes.status, 200);
+    assert.strictEqual(upData.bookings.some(b => b.booking_id === 'BK327811'), false, 'Past BK327811 must NOT be in Upcoming');
+    assert.strictEqual(upData.bookings.some(b => b.booking_id === 'BK990002'), true, 'Future CONFIRMED BK990002 MUST be in Upcoming');
+    assert.strictEqual(upData.bookings[0].can_chat, true);
+    assert.strictEqual(upData.bookings[0].chat_status, 'UNLOCKED');
+    record('GET /partner/bookings?status=Upcoming (matches CONFIRMED & filters past IST)', 'PASS', upRes.status, `count=${upData.bookings.length}, booking_id=${upData.bookings[0].booking_id}`);
+
+    // TEST 3: GET /partner/bookings?status=Past
+    const pastRes = await fetch(`${BASE}/partner/bookings?status=Past`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const pastData = await pastRes.json();
+    assert.strictEqual(pastRes.status, 200);
+    assert.strictEqual(pastData.bookings.some(b => b.booking_id === 'BK327811'), true, 'Past BK327811 MUST appear in Past');
+    const bk327811Past = pastData.bookings.find(b => b.booking_id === 'BK327811');
+    assert.strictEqual(bk327811Past.is_paid, true);
+    assert.strictEqual(bk327811Past.payment_id, 'pay_eDKgsTpQTlgsLE');
+    assert.strictEqual(bk327811Past.can_chat, false);
+    assert.strictEqual(bk327811Past.chat_status, 'EXPIRED');
+    record('GET /partner/bookings?status=Past (BK327811 moved to Past, chat EXPIRED)', 'PASS', pastRes.status, `payment_id=${bk327811Past.payment_id}, chat_status=${bk327811Past.chat_status}`);
+
+    // TEST 4: GET /partner/bookings/BK327811 (cross-table payment_id sync -> 200 OK instead of 404 BOOKING_UNPAID)
+    const detRes = await fetch(`${BASE}/partner/bookings/BK327811`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const detData = await detRes.json();
+    assert.strictEqual(detRes.status, 200);
+    assert.strictEqual(detData.data.is_paid, true);
+    assert.strictEqual(detData.data.payment_status, 'PAID');
+    assert.strictEqual(detData.data.payment_id, 'pay_eDKgsTpQTlgsLE');
+    assert.strictEqual(detData.data.can_chat, false);
+    assert.strictEqual(detData.data.chat_status, 'EXPIRED');
+    record('GET /partner/bookings/BK327811 (resolves linked payment_id, no 404 BOOKING_UNPAID)', 'PASS', detRes.status, `payment_id=${detData.data.payment_id}, chat_status=${detData.data.chat_status}`);
+
+    // TEST 5: GET /partner/bookings/BK990002 (future booking -> 200 OK + can_chat: true)
+    const detFutRes = await fetch(`${BASE}/partner/bookings/BK990002`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const detFutData = await detFutRes.json();
+    assert.strictEqual(detFutRes.status, 200);
+    assert.strictEqual(detFutData.data.can_chat, true);
+    assert.strictEqual(detFutData.data.chat_status, 'UNLOCKED');
+    record('GET /partner/bookings/BK990002 (active future booking chat UNLOCKED)', 'PASS', detFutRes.status, `can_chat=${detFutData.data.can_chat}, chat_status=${detFutData.data.chat_status}`);
+
+    // TEST 6: GET /partner/bookings/BK990003 (unpaid booking -> must remain blocked 404 BOOKING_UNPAID)
+    const unpaidRes = await fetch(`${BASE}/partner/bookings/BK990003`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const unpaidData = await unpaidRes.json();
+    assert.strictEqual(unpaidRes.status, 404);
+    assert.strictEqual(unpaidData.error_code, 'BOOKING_UNPAID');
+    record('GET /partner/bookings/BK990003 (unpaid booking strictly blocked)', 'PASS', unpaidRes.status, `error_code=${unpaidData.error_code}`);
+
+    // TEST 7: Partner isolation (usr_102 trying to access usr_68804's BK327811 -> 403 FORBIDDEN_ACCESS)
+    const isoRes = await fetch(`${BASE}/partner/bookings/BK327811`, { headers: { Authorization: `Bearer ${token102}` } });
+    const isoData = await isoRes.json();
+    assert.strictEqual(isoRes.status, 403);
+    assert.strictEqual(isoData.error_code, 'FORBIDDEN_ACCESS');
+    record('Cross-partner isolation (usr_102 blocked from usr_68804 BK327811)', 'PASS', isoRes.status, `error_code=${isoData.error_code}`);
+
+    // TEST 8: GET /partner/requests/req_b_BK327811
+    const reqDetRes = await fetch(`${BASE}/partner/requests/req_b_BK327811`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const reqDetData = await reqDetRes.json();
+    assert.strictEqual(reqDetRes.status, 200);
+    assert.strictEqual(reqDetData.data.payment_id, 'pay_eDKgsTpQTlgsLE');
+    assert.strictEqual(reqDetData.data.chat_status, 'EXPIRED');
+    record('GET /partner/requests/req_b_BK327811 (consistent with booking details)', 'PASS', reqDetRes.status, `payment_id=${reqDetData.data.payment_id}, chat_status=${reqDetData.data.chat_status}`);
+
+    // TEST 9: Numeric partner_id (68804 without usr_ prefix)
+    const tokenNumeric = generateTokens('68804').token;
+    const numRes = await fetch(`${BASE}/partner/bookings?status=Upcoming`, { headers: { Authorization: `Bearer ${tokenNumeric}` } });
+    const numData = await numRes.json();
+    assert.strictEqual(numRes.status, 200);
+    assert.strictEqual(numData.bookings.length, 1);
+    record('Partner ID mapping (numeric 68804 == usr_68804)', 'PASS', numRes.status, `bookings=${numData.bookings.length}`);
+
+    console.log(`\nTOTAL: ${results.length} PASSED, 0 FAILED`);
+  } catch (err) {
+    console.error('❌ TEST FAILED:', err);
+    process.exitCode = 1;
+  } finally {
+    server.close();
+  }
+}
+
+runTests();

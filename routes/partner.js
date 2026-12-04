@@ -17,7 +17,10 @@ const {
   getDbPool,
   calculateAge,
   isPartnerOwner,
-  resolvePartnerCanonicalId
+  resolvePartnerCanonicalId,
+  isBookingUpcomingIST,
+  isChatActiveIST,
+  normalizeDateString
 } = require('../config/database');
 const { authenticateToken } = require('../middleware/auth');
 const { sendEventNotification } = require('../services/notificationService');
@@ -822,20 +825,15 @@ router.get('/home', authenticateToken, async (req, res) => {
 
     console.log(`[PARTNER HOME] partnerId=${currentUserId}, total_db_requests=${dbRequests.length}`);
 
-    // Pending requests tab: ONLY requests that are NOT yet accepted!
+    // Pending requests tab: ONLY requests that are NOT yet accepted and are genuinely paid!
     const newRequestsList = dbRequests
       .filter(r => {
         const s = String(r.status || 'PENDING').toUpperCase();
         const accepted = Number(r.is_accepted !== undefined ? r.is_accepted : (s === 'ACCEPTED' ? 1 : 0));
-        return accepted === 0 && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(s);
+        return accepted === 0 && r.is_paid === true && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(s);
       })
       .map(r => {
-        const isPaid =
-          r.is_paid === 1 || r.is_paid === true || r.is_paid === '1' ||
-          String(r.payment_status || '').toUpperCase() === 'PAID' ||
-          String(r.payment_status || '').toUpperCase() === 'COMPLETED' ||
-          String(r.status || '').toUpperCase() === 'CONFIRMED' ||
-          String(r.status || '').toUpperCase() === 'PAID';
+        const isPaid = Boolean(r.is_paid === true);
         const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
         const custName = r.customer_name || r.user_name || (r.sender && r.sender.name) || r.sender_name || r.name || 'Customer';
         const partName = r.partner_name || (req.user && req.user.name) || '';
@@ -880,29 +878,24 @@ router.get('/home', authenticateToken, async (req, res) => {
           is_paid: isPaid,
           payment_status: payStatus,
           is_payment_completed: isPaid,
-          payment_id: r.payment_id || `pay_${r.request_id}`,
+          payment_id: r.payment_id || null,
           payment_status_text: isPaid ? 'Paid' : 'Pending',
           can_pay: r.can_pay !== undefined ? r.can_pay : false,
-          can_chat: r.can_chat !== undefined ? r.can_chat : false,
-          chat_status: r.chat_status || 'LOCKED',
+          can_chat: r.can_chat !== undefined ? r.can_chat : isPaid,
+          chat_status: r.chat_status || (isPaid ? 'UNLOCKED' : 'LOCKED'),
           badge: r.badge || 'New Request'
         };
       });
 
-    // Upcoming bookings tab: ONLY bookings that have been manually accepted!
+    // Upcoming bookings tab: ONLY genuinely paid bookings accepted by partner AND upcoming in IST (Asia/Kolkata)!
     const upcomingBookingsList = dbBookings
       .filter(b => {
         const s = String(b.status || '').toUpperCase();
         const accepted = Number(b.is_accepted !== undefined ? b.is_accepted : (s === 'PENDING' ? 0 : 1));
-        return accepted === 1 && ['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && s !== 'PENDING';
+        return accepted === 1 && b.is_paid === true && ['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && s !== 'PENDING' && isBookingUpcomingIST(b.date, b.time);
       })
       .map(b => {
-        const isPaid =
-          b.is_paid === 1 || b.is_paid === true || b.is_paid === '1' ||
-          String(b.payment_status || '').toUpperCase() === 'PAID' ||
-          String(b.payment_status || '').toUpperCase() === 'COMPLETED' ||
-          String(b.status || '').toUpperCase() === 'CONFIRMED' ||
-          String(b.status || '').toUpperCase() === 'PAID';
+        const isPaid = Boolean(b.is_paid === true);
         const payStatus = isPaid ? 'PAID' : (b.payment_status || 'PENDING');
         const custName = b.customer_name || b.user_name || (b.sender && b.sender.name) || b.sender_name || b.name || 'Customer';
         const partName = b.partner_name || (req.user && req.user.name) || '';
@@ -945,7 +938,7 @@ router.get('/home', authenticateToken, async (req, res) => {
           is_paid: isPaid,
           payment_status: payStatus,
           is_payment_completed: isPaid,
-          payment_id: b.payment_id || `pay_${b.booking_id}`,
+          payment_id: b.payment_id || null,
           payment_status_text: isPaid ? 'Paid' : 'Pending',
           can_chat: b.can_chat !== undefined ? b.can_chat : isPaid,
           chat_status: b.chat_status || (isPaid ? 'UNLOCKED' : 'LOCKED')
@@ -1074,12 +1067,7 @@ const handleGetAllPartnerRequests = async (req, res) => {
     const formattedList = filtered.map(r => {
       const photoUrl = formatPhotoUrl(r.sender_avatar || r.image || r.profile_image || r.resolved_sender_avatar, req);
       const isAcc = Number(r.is_accepted !== undefined ? r.is_accepted : (String(r.status).toUpperCase() === 'ACCEPTED' ? 1 : 0));
-      const isPaid =
-        r.is_paid === 1 || r.is_paid === true || r.is_paid === '1' ||
-        String(r.payment_status || '').toUpperCase() === 'PAID' ||
-        String(r.payment_status || '').toUpperCase() === 'COMPLETED' ||
-        String(r.status || '').toUpperCase() === 'CONFIRMED' ||
-        String(r.status || '').toUpperCase() === 'PAID';
+      const isPaid = Boolean(r.is_paid === true);
       const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
       const custName = r.customer_name || r.user_name || (r.sender && r.sender.name) || r.sender_name || r.name || 'Customer';
       const partName = r.partner_name || (req.user && req.user.name) || '';
@@ -1126,7 +1114,7 @@ const handleGetAllPartnerRequests = async (req, res) => {
         is_paid: isPaid,
         payment_status: payStatus,
         is_payment_completed: isPaid,
-        payment_id: r.payment_id || `pay_${r.request_id}`,
+        payment_id: r.payment_id || null,
         payment_status_text: isPaid ? 'Paid' : 'Pending',
         can_pay: r.can_pay !== undefined ? r.can_pay : (isAcc === 1 && !isPaid),
         can_chat: r.can_chat !== undefined ? r.can_chat : isPaid,
@@ -1190,16 +1178,24 @@ const handlePartnerAppRequestDetails = async (req, res) => {
     let bkRow = null;
     if (r.booking_id) {
       const [bkRows] = await db.query(
-        'SELECT is_paid, payment_status, status FROM withme_partner_bookings WHERE booking_id = ? LIMIT 1',
+        'SELECT is_paid, payment_status, status, payment_id FROM withme_partner_bookings WHERE booking_id = ? LIMIT 1',
         [r.booking_id]
       );
       if (bkRows.length > 0) bkRow = bkRows[0];
     }
 
-    const isPaid = Boolean(
-      ((r.is_paid == 1 || r.is_paid === true || r.is_paid === '1') && String(r.payment_status || '').toUpperCase() === 'PAID') ||
-      (bkRow && (bkRow.is_paid == 1 || bkRow.is_paid === true || bkRow.is_paid === '1') && String(bkRow.payment_status || '').toUpperCase() === 'PAID')
-    );
+    const effectivePaymentId = (r.payment_id && String(r.payment_id).trim() !== '') ? r.payment_id : (bkRow && bkRow.payment_id ? bkRow.payment_id : null);
+    const effectiveIsPaid = (r.is_paid == 1 || r.is_paid === true || r.is_paid === '1' || (bkRow && (bkRow.is_paid == 1 || bkRow.is_paid === true || bkRow.is_paid === '1'))) ? 1 : 0;
+    const effectivePayStatus = String(r.payment_status || '').toUpperCase() === 'PAID'
+      ? 'PAID'
+      : (bkRow && String(bkRow.payment_status || '').toUpperCase() === 'PAID' ? 'PAID' : (r.payment_status || 'PENDING'));
+
+    const isPaid = isGenuinePaidRecord({
+      is_paid: effectiveIsPaid,
+      payment_status: effectivePayStatus,
+      status: r.status,
+      payment_id: effectivePaymentId
+    });
 
     if (!isPaid) {
       return res.status(404).json({
@@ -1208,6 +1204,7 @@ const handlePartnerAppRequestDetails = async (req, res) => {
         error_code: 'REQUEST_UNPAID'
       });
     }
+    const chatActive = isPaid && isChatActiveIST(dateVal, timeVal) && !['REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(String(r.status || '').toUpperCase());
     const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
     let custName = r.customer_name || r.user_name || r.sender_name || r.name || '';
     const partName = r.partner_name || (req.user && req.user.name) || '';
@@ -1327,13 +1324,13 @@ const handlePartnerAppRequestDetails = async (req, res) => {
       payment_status: payStatus,
       paymentStatus: payStatus,
       is_payment_completed: isPaid,
-      payment_id: r.payment_id || `pay_${r.request_id}`,
-      paymentId: r.payment_id || `pay_${r.request_id}`,
+      payment_id: effectivePaymentId,
+      paymentId: effectivePaymentId,
       payment_status_text: isPaid ? 'Paid' : 'Pending',
       can_pay: isAcc === 1 && !isPaid,
-      can_chat: isPaid,
-      chat_status: isPaid ? 'UNLOCKED' : 'LOCKED',
-      badge: isPaid ? 'Payment Received - Chat Open' : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
+      can_chat: chatActive,
+      chat_status: !isPaid ? 'LOCKED' : (chatActive ? 'UNLOCKED' : 'EXPIRED'),
+      badge: isPaid ? (chatActive ? 'Payment Received - Chat Open' : 'Payment Received - Chat Expired') : (isAcc === 1 ? 'Payment Pending' : 'New Request'),
       status: isAcc === 1 ? 'ACCEPTED' : (r.status || 'PENDING'),
       pending_status: isAcc === 1 ? 'ACCEPTED' : (r.status || 'PENDING'),
       is_accepted: isAcc,
@@ -1482,10 +1479,11 @@ const handlePartnerRequestDecision = async (req, res, actionType) => {
         time: requestData.time || '06:00 PM',
         status: 'Upcoming',
         is_accepted: 1,
-        payment_status: 'PAID',
+        payment_id: requestData.payment_id || null,
+        payment_status: requestData.payment_status || 'PENDING',
         price: requestData.price || 1,
         currency: 'INR',
-        is_paid: true,
+        is_paid: Boolean(requestData.is_paid == 1 || String(requestData.payment_status || '').toUpperCase() === 'PAID'),
         meeting_info: {
           date: requestData.date || getISTDateString(),
           time: requestData.time || '06:00 PM',
@@ -1599,12 +1597,7 @@ router.get(['/bookings', '/bookings/list'], authenticateToken, async (req, res) 
     const dbBookings = await fetchPartnerBookingsFromMysql(currentUserId, status);
 
     const list = dbBookings.map(b => {
-      const isPaid =
-        b.is_paid === 1 || b.is_paid === true || b.is_paid === '1' ||
-        String(b.payment_status || '').toUpperCase() === 'PAID' ||
-        String(b.payment_status || '').toUpperCase() === 'COMPLETED' ||
-        String(b.status || '').toUpperCase() === 'CONFIRMED' ||
-        String(b.status || '').toUpperCase() === 'PAID';
+      const isPaid = Boolean(b.is_paid === true);
       const payStatus = isPaid ? 'PAID' : (b.payment_status || 'PENDING');
       const custName = b.customer_name || b.user_name || (b.sender && b.sender.name) || b.sender_name || b.name || 'Customer';
       const partName = b.partner_name || (req.user && req.user.name) || '';
@@ -1646,7 +1639,7 @@ router.get(['/bookings', '/bookings/list'], authenticateToken, async (req, res) 
         is_paid: isPaid,
         payment_status: payStatus,
         is_payment_completed: isPaid,
-        payment_id: b.payment_id || `pay_${b.booking_id}`,
+        payment_id: b.payment_id || null,
         payment_status_text: isPaid ? 'Paid' : 'Pending',
         can_chat: b.can_chat !== undefined ? b.can_chat : isPaid,
         chat_status: b.chat_status || (isPaid ? 'UNLOCKED' : 'LOCKED')
@@ -1689,11 +1682,28 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
       });
     }
 
-    const isPaid = Boolean(
-      (b.is_paid == 1 || b.is_paid === true || b.is_paid === '1') &&
-      String(b.payment_status || '').toUpperCase() === 'PAID' &&
-      b.payment_id && String(b.payment_id).trim() !== '' && !String(b.payment_id).startsWith('dummy_')
-    );
+    // Cross-table check with withme_partner_requests for payment_id / payment status consistency
+    let reqRow = null;
+    if (b.request_id || b.booking_id) {
+      const [reqRows] = await db.query(
+        'SELECT is_paid, payment_status, payment_id, status FROM withme_partner_requests WHERE (request_id IS NOT NULL AND request_id != "" AND request_id = ?) OR (booking_id IS NOT NULL AND booking_id != "" AND booking_id = ?) LIMIT 1',
+        [b.request_id || '', b.booking_id || '']
+      );
+      if (reqRows.length > 0) reqRow = reqRows[0];
+    }
+
+    const effectivePaymentId = (b.payment_id && String(b.payment_id).trim() !== '') ? b.payment_id : (reqRow && reqRow.payment_id ? reqRow.payment_id : null);
+    const effectiveIsPaid = (b.is_paid == 1 || b.is_paid === true || b.is_paid === '1' || (reqRow && (reqRow.is_paid == 1 || reqRow.is_paid === true || reqRow.is_paid === '1'))) ? 1 : 0;
+    const effectivePayStatus = String(b.payment_status || '').toUpperCase() === 'PAID'
+      ? 'PAID'
+      : (reqRow && String(reqRow.payment_status || '').toUpperCase() === 'PAID' ? 'PAID' : (b.payment_status || 'PENDING'));
+
+    const isPaid = isGenuinePaidRecord({
+      is_paid: effectiveIsPaid,
+      payment_status: effectivePayStatus,
+      status: b.status,
+      payment_id: effectivePaymentId
+    });
 
     if (!isPaid) {
       return res.status(404).json({
@@ -1702,6 +1712,17 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
         error_code: 'BOOKING_UNPAID'
       });
     }
+
+    // Sync missing payment_id back to withme_partner_bookings if found on linked request
+    if (!b.payment_id && effectivePaymentId) {
+      db.query(
+        'UPDATE withme_partner_bookings SET payment_id = ?, is_paid = 1, payment_status = "PAID", updated_at = NOW() WHERE booking_id = ?',
+        [effectivePaymentId, b.booking_id]
+      ).catch(() => {});
+    }
+
+    const normDate = normalizeDateString(b.date) || b.date;
+    const chatActive = isPaid && isChatActiveIST(normDate, b.time) && !['CANCELLED', 'REJECTED', 'DECLINED', 'PAYMENT_FAILED'].includes(String(b.status || '').toUpperCase());
 
     let custName = b.customer_name || b.user_name || b.sender_name || b.name || '';
     const partName = b.partner_name || (req.user && req.user.name) || '';
@@ -1806,7 +1827,7 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
         location: b.location,
         interest: b.activity,
         activity: b.activity,
-        date: b.date,
+        date: normDate,
         time: b.time,
         status: b.status,
         is_accepted: b.is_accepted !== undefined ? Number(b.is_accepted) : 1,
@@ -1815,11 +1836,11 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
         payment_status: payStatus,
         paymentStatus: payStatus,
         is_payment_completed: isPaid,
-        payment_id: b.payment_id || null,
+        payment_id: effectivePaymentId,
         payment_status_text: isPaid ? 'Paid' : 'Pending',
-        can_chat: isPaid,
-        chat_status: isPaid ? 'UNLOCKED' : 'LOCKED',
-        badge: isPaid ? 'Payment Received - Chat Open' : 'Payment Pending',
+        can_chat: chatActive,
+        chat_status: !isPaid ? 'LOCKED' : (chatActive ? 'UNLOCKED' : 'EXPIRED'),
+        badge: isPaid ? (chatActive ? 'Payment Received - Chat Open' : 'Payment Received - Chat Expired') : 'Payment Pending',
         meeting_info: meetingInfo,
         safety_checklist: safetyChecklist,
         safe_meet_mode: safeMeetMode
