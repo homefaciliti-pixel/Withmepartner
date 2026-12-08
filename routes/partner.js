@@ -78,7 +78,7 @@ const handleIncomingUserRequest = async (req, res) => {
   const requestPayload = req.body || {};
   const requestId = requestPayload.request_id || `req_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
   const bookingId = requestPayload.booking_id || `BK${Math.floor(100000 + Math.random() * 900000)}`;
-  const paymentId = requestPayload.payment_id || requestPayload.razorpay_payment_id || null;
+  const paymentId = requestPayload.payment_id || requestPayload.paymentId || requestPayload.razorpay_payment_id || requestPayload.razorpayPaymentId || requestPayload.transaction_id || requestPayload.rzp_payment_id || null;
   const partnerId = requestPayload.partner_id || requestPayload.receiver_id || 'usr_203';
   const userId = requestPayload.user_id || requestPayload.sender_id || 'usr_101';
   let partnerName = requestPayload.partner_name || '';
@@ -315,7 +315,7 @@ const handleIncomingUserBooking = async (req, res) => {
   const bookingPayload = req.body || {};
   const bookingId = bookingPayload.booking_id || `BK${Math.floor(100000 + Math.random() * 900000)}`;
   const requestId = bookingPayload.request_id || `req_b_${bookingId}`;
-  const paymentId = bookingPayload.payment_id || bookingPayload.razorpay_payment_id || null;
+  const paymentId = bookingPayload.payment_id || bookingPayload.paymentId || bookingPayload.razorpay_payment_id || bookingPayload.razorpayPaymentId || bookingPayload.transaction_id || bookingPayload.rzp_payment_id || null;
   const partnerId = bookingPayload.partner_id || bookingPayload.receiver_id || '';
   const userId = bookingPayload.user_id || bookingPayload.sender_id || '';
   let partnerName = bookingPayload.partner_name || '';
@@ -560,9 +560,9 @@ const handlePaymentSuccessWebhook = async (req, res) => {
     paymentEntity = payload.payload.payment.entity;
   }
 
-  const bookingId = payload.booking_id || (paymentEntity && paymentEntity.notes && (paymentEntity.notes.booking_id || paymentEntity.notes.order_id)) || '';
-  const requestId = payload.request_id || '';
-  const rawPaymentId = payload.payment_id || (paymentEntity && paymentEntity.id) || payload.razorpay_payment_id || '';
+  const bookingId = payload.booking_id || payload.bookingId || (paymentEntity && paymentEntity.notes && (paymentEntity.notes.booking_id || paymentEntity.notes.order_id)) || '';
+  const requestId = payload.request_id || payload.requestId || '';
+  const rawPaymentId = payload.payment_id || payload.paymentId || (paymentEntity && paymentEntity.id) || payload.razorpay_payment_id || payload.razorpayPaymentId || payload.transaction_id || payload.rzp_payment_id || '';
   let partnerId = payload.partner_id || payload.receiver_id || (paymentEntity && paymentEntity.notes && paymentEntity.notes.partner_id) || '';
   let userId = payload.user_id || payload.sender_id || (paymentEntity && paymentEntity.notes && paymentEntity.notes.user_id) || '';
 
@@ -652,6 +652,77 @@ const handlePaymentSuccessWebhook = async (req, res) => {
     if (reqRows.length > 0) {
       if (!targetPartnerId) targetPartnerId = reqRows[0].partner_id;
       if (!targetUserId) targetUserId = reqRows[0].user_id;
+    }
+
+    const [bkRows] = await db.query(
+      'SELECT * FROM withme_partner_bookings WHERE (booking_id = ? AND booking_id != "") OR (request_id = ? AND request_id != "") LIMIT 1',
+      [bookingId, requestId]
+    );
+
+    if (bkRows.length > 0) {
+      if (!targetPartnerId) targetPartnerId = bkRows[0].partner_id;
+      if (!targetUserId) targetUserId = bkRows[0].user_id;
+    }
+
+    // Ensure booking row exists in withme_partner_bookings even if payment-success arrived before/without incoming-booking
+    if (bkUpdate.affectedRows === 0 && bkRows.length === 0) {
+      const sourceReq = reqRows[0] || {};
+      const resolvedBkId = bookingId || sourceReq.booking_id || `BK${Date.now()}`;
+      const resolvedReqId = requestId || sourceReq.request_id || `req_b_${resolvedBkId}`;
+      const resolvedPartner = targetPartnerId || sourceReq.partner_id || '';
+      if (resolvedPartner) {
+        await savePartnerBookingToMysql({
+          booking_id: resolvedBkId,
+          request_id: resolvedReqId,
+          user_id: targetUserId || sourceReq.user_id || '',
+          partner_id: resolvedPartner,
+          partner_name: sourceReq.partner_name || payload.partner_name || '',
+          customer_name: sourceReq.customer_name || sourceReq.sender_name || payload.customer_name || payload.user_name || 'Customer',
+          phone_number: sourceReq.sender_phone || payload.phone_number || '',
+          profile_image: sourceReq.sender_avatar || payload.profile_image || '',
+          activity: sourceReq.activity || payload.activity || payload.interest || 'Coffee',
+          date: sourceReq.date || payload.date || getISTDateString(),
+          time: sourceReq.time || payload.time || '06:00 PM',
+          location: sourceReq.location || payload.location || 'Jaipur',
+          price: sourceReq.price || payload.amount || payload.price || 1,
+          currency: payload.currency || 'INR',
+          payment_status: 'PAID',
+          is_paid: 1,
+          payment_id: paymentId || null,
+          status: 'CONFIRMED',
+          is_accepted: 1
+        });
+      }
+    }
+
+    // Ensure request row exists in withme_partner_requests if missing
+    if (reqUpdate.affectedRows === 0 && reqRows.length === 0) {
+      const sourceBk = bkRows[0] || {};
+      const resolvedBkId = bookingId || sourceBk.booking_id || `BK${Date.now()}`;
+      const resolvedReqId = requestId || sourceBk.request_id || `req_b_${resolvedBkId}`;
+      const resolvedPartner = targetPartnerId || sourceBk.partner_id || '';
+      if (resolvedPartner) {
+        await savePartnerRequestToMysql({
+          request_id: resolvedReqId,
+          booking_id: resolvedBkId,
+          user_id: targetUserId || sourceBk.user_id || '',
+          partner_id: resolvedPartner,
+          partner_name: sourceBk.partner_name || payload.partner_name || '',
+          customer_name: sourceBk.customer_name || payload.customer_name || payload.user_name || 'Customer',
+          phone_number: sourceBk.customer_phone || payload.phone_number || '',
+          image: sourceBk.profile_image || payload.profile_image || '',
+          activity: sourceBk.activity || payload.activity || payload.interest || 'Coffee',
+          date: sourceBk.date || payload.date || getISTDateString(),
+          time: sourceBk.time || payload.time || '06:00 PM',
+          location: sourceBk.location || payload.location || 'Jaipur',
+          price: sourceBk.price || payload.amount || payload.price || 1,
+          payment_status: 'PAID',
+          is_paid: 1,
+          payment_id: paymentId || null,
+          status: 'CONFIRMED',
+          is_accepted: 0
+        });
+      }
     }
 
     const socketPayload = {

@@ -229,7 +229,24 @@ const fakePool = {
     if (q.includes('FROM withme_partner_transactions')) {
       return [[]];
     }
-    return [[{ affectedRows: 1 }]];
+    if (q.startsWith('UPDATE withme_partner_bookings') && JSON.stringify(params).includes('BK990007')) {
+      return [{ affectedRows: 0 }];
+    }
+    if (q.startsWith('UPDATE withme_partner_requests') && JSON.stringify(params).includes('BK990007')) {
+      return [{ affectedRows: 0 }];
+    }
+    if (q.startsWith('INSERT INTO withme_partner_bookings') && JSON.stringify(params).includes('BK990007')) {
+      global.__insertedBookingBK990007 = true;
+      return [{ affectedRows: 1 }];
+    }
+    if (q.startsWith('INSERT INTO withme_partner_requests') && JSON.stringify(params).includes('BK990007')) {
+      global.__insertedRequestBK990007 = true;
+      return [{ affectedRows: 1 }];
+    }
+    if (q.startsWith('SELECT ')) {
+      return [[]];
+    }
+    return [{ affectedRows: 1 }];
   }
 };
 
@@ -419,6 +436,32 @@ async function runTests() {
     assert.strictEqual(incReqData.data.interest, 'Dinner');
     assert.strictEqual(incReqData.data.location, 'Jaipur');
     record('POST /partner/incoming-request (no crash, preserves payment_id & is_accepted=0)', 'PASS', incReqRes.status, `request_id=${incReqData.data.request_id}, payment_id=${incReqData.data.payment_id}`);
+
+    // TEST 13: POST /partner/payment-success creates missing booking & request rows when affectedRows === 0
+    global.__insertedBookingBK990007 = false;
+    global.__insertedRequestBK990007 = false;
+    const paySuccRes = await fetch(`${BASE}/partner/payment-success`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        booking_id: 'BK990007',
+        request_id: 'req_b_BK990007',
+        partner_id: 'usr_68804',
+        user_id: '1000007',
+        paymentId: 'test_pay_BK990007',
+        allow_mock: true,
+        date: tomorrowIst,
+        time: '20:00',
+        activity: 'Coffee'
+      })
+    });
+    const paySuccData = await paySuccRes.json();
+    assert.strictEqual(paySuccRes.status, 200);
+    assert.strictEqual(paySuccData.data.is_paid, true);
+    assert.strictEqual(paySuccData.data.payment_id, 'test_pay_BK990007');
+    assert.strictEqual(global.__insertedBookingBK990007, true, 'Missing booking row MUST be created in withme_partner_bookings on payment-success');
+    assert.strictEqual(global.__insertedRequestBK990007, true, 'Missing request row MUST be created in withme_partner_requests on payment-success');
+    record('POST /partner/payment-success (upserts missing booking & request rows + paymentId alias)', 'PASS', paySuccRes.status, `payment_id=${paySuccData.data.payment_id}`);
 
     console.log(`\nTOTAL: ${results.length} PASSED, 0 FAILED`);
   } catch (err) {
