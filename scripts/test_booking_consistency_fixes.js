@@ -322,12 +322,24 @@ async function runTests() {
     assert.strictEqual(detFutData.data.chat_status, 'UNLOCKED');
     record('GET /partner/bookings/BK990002 (active future booking chat UNLOCKED)', 'PASS', detFutRes.status, `can_chat=${detFutData.data.can_chat}, chat_status=${detFutData.data.chat_status}`);
 
-    // TEST 6: GET /partner/bookings/BK990003 (unpaid booking -> must remain blocked 404 BOOKING_UNPAID)
+    // TEST 6: GET /partner/bookings/BK990003 & GET /partner/requests/req_b_BK990006 (unpaid details MUST still be visible with is_paid=false, chat LOCKED)
     const unpaidRes = await fetch(`${BASE}/partner/bookings/BK990003`, { headers: { Authorization: `Bearer ${token68804}` } });
     const unpaidData = await unpaidRes.json();
-    assert.strictEqual(unpaidRes.status, 404);
-    assert.strictEqual(unpaidData.error_code, 'BOOKING_UNPAID');
-    record('GET /partner/bookings/BK990003 (unpaid booking strictly blocked)', 'PASS', unpaidRes.status, `error_code=${unpaidData.error_code}`);
+    assert.strictEqual(unpaidRes.status, 200);
+    assert.strictEqual(unpaidData.data.is_paid, false);
+    assert.strictEqual(unpaidData.data.payment_status, 'PENDING');
+    assert.strictEqual(unpaidData.data.can_chat, false);
+    assert.strictEqual(unpaidData.data.chat_status, 'LOCKED');
+    assert.strictEqual(unpaidData.data.payment_id, null);
+
+    const unpaidReqDetRes = await fetch(`${BASE}/partner/requests/req_b_BK990006`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const unpaidReqDetData = await unpaidReqDetRes.json();
+    assert.strictEqual(unpaidReqDetRes.status, 200);
+    assert.strictEqual(unpaidReqDetData.data.is_paid, false);
+    assert.strictEqual(unpaidReqDetData.data.payment_status, 'PENDING');
+    assert.strictEqual(unpaidReqDetData.data.can_chat, false);
+    assert.strictEqual(unpaidReqDetData.data.chat_status, 'LOCKED');
+    record('GET /partner/bookings/BK990003 & /requests/req_b_BK990006 (unpaid details visible, chat LOCKED)', 'PASS', unpaidRes.status, `is_paid=${unpaidData.data.is_paid}, chat_status=${unpaidData.data.chat_status}`);
 
     // TEST 7: Partner isolation (usr_102 trying to access usr_68804's BK327811 -> 403 FORBIDDEN_ACCESS)
     const isoRes = await fetch(`${BASE}/partner/bookings/BK327811`, { headers: { Authorization: `Bearer ${token102}` } });

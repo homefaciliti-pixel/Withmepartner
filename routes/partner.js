@@ -1210,15 +1210,15 @@ const handlePartnerAppRequestDetails = async (req, res) => {
       payment_id: effectivePaymentId
     });
 
-    if (!isPaid) {
+    if (String(r.status || '').toUpperCase() === 'DUMMY_DATA') {
       return res.status(404).json({
         status: false,
-        message: 'Request not found or payment has not been completed.',
-        error_code: 'REQUEST_UNPAID'
+        message: 'Request details not found',
+        error_code: 'REQUEST_NOT_FOUND'
       });
     }
     const chatActive = isPaid && isChatActiveIST(dateVal, timeVal) && !['REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(String(r.status || '').toUpperCase());
-    const payStatus = isPaid ? 'PAID' : (r.payment_status || 'PENDING');
+    const payStatus = isPaid ? 'PAID' : (effectivePayStatus || 'PENDING');
     let custName = r.customer_name || r.user_name || r.sender_name || r.name || '';
     const partName = r.partner_name || (req.user && req.user.name) || '';
 
@@ -1718,16 +1718,16 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
       payment_id: effectivePaymentId
     });
 
-    if (!isPaid) {
+    if (String(b.status || '').toUpperCase() === 'DUMMY_DATA') {
       return res.status(404).json({
         status: false,
-        message: 'Booking not found or payment has not been completed.',
-        error_code: 'BOOKING_UNPAID'
+        message: 'Booking details not found',
+        error_code: 'BOOKING_NOT_FOUND'
       });
     }
 
     // Sync missing payment_id back to withme_partner_bookings if found on linked request
-    if (!b.payment_id && effectivePaymentId) {
+    if (isPaid && !b.payment_id && effectivePaymentId) {
       db.query(
         'UPDATE withme_partner_bookings SET payment_id = ?, is_paid = 1, payment_status = "PAID", updated_at = NOW() WHERE booking_id = ?',
         [effectivePaymentId, b.booking_id]
@@ -1739,7 +1739,7 @@ router.get('/bookings/:booking_id', authenticateToken, async (req, res, next) =>
 
     let custName = b.customer_name || b.user_name || b.sender_name || b.name || '';
     const partName = b.partner_name || (req.user && req.user.name) || '';
-    const payStatus = 'PAID';
+    const payStatus = isPaid ? 'PAID' : (effectivePayStatus || 'PENDING');
     let photoUrl = formatPhotoUrl(b.profile_image, req);
 
     // Fetch customer profile photos & verify name from users table
