@@ -78,7 +78,7 @@ const handleIncomingUserRequest = async (req, res) => {
   const requestPayload = req.body || {};
   const requestId = requestPayload.request_id || `req_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
   const bookingId = requestPayload.booking_id || `BK${Math.floor(100000 + Math.random() * 900000)}`;
-  const paymentId = requestPayload.payment_id || `pay_${requestId}`;
+  const paymentId = requestPayload.payment_id || requestPayload.razorpay_payment_id || null;
   const partnerId = requestPayload.partner_id || requestPayload.receiver_id || 'usr_203';
   const userId = requestPayload.user_id || requestPayload.sender_id || 'usr_101';
   let partnerName = requestPayload.partner_name || '';
@@ -119,6 +119,9 @@ const handleIncomingUserRequest = async (req, res) => {
     } catch (_) {}
   }
   if (!partnerName && partnerId === 'usr_203') partnerName = 'Priya Sharma';
+  const interest = requestPayload.interest || requestPayload.activity_name || requestPayload.activity || (requestPayload.activity && requestPayload.activity.type) || 'Coffee';
+  const location = requestPayload.location || (requestPayload.activity && requestPayload.activity.area) || 'Jaipur';
+  const dateTime = requestPayload.date_time || `${requestPayload.date || getISTDateString()} ${requestPayload.time || '06:00 PM'}`;
   const amount = requestPayload.amount || requestPayload.price || 1;
   const currency = requestPayload.currency || 'INR';
 
@@ -243,14 +246,14 @@ const handleIncomingUserRequest = async (req, res) => {
     // 2. Save / upsert into withme_partner_requests
     await savePartnerRequestToMysql(newRequest);
 
-    // If paid, ensure booking row also exists in withme_partner_bookings
+    // If paid, ensure booking row also exists in withme_partner_bookings (keep is_accepted synced with request)
     if (isPaid) {
       await savePartnerBookingToMysql({
         ...newRequest,
         status: 'CONFIRMED',
         payment_status: 'PAID',
         is_paid: 1,
-        is_accepted: 1
+        is_accepted: isAccepted
       });
     }
 
@@ -268,6 +271,8 @@ const handleIncomingUserRequest = async (req, res) => {
   // Real-time socket delivery to partner — ONLY if booking request is genuinely paid
   if (isPaid) {
     try {
+      emitToUser(partnerId, 'new_request', newRequest);
+      emitToUser(partnerId, 'incoming_request', newRequest);
       emitToUser(partnerId, 'payment_success', newRequest);
       emitToUser(partnerId, 'request_updated', newRequest);
       emitToUser(partnerId, 'chat_unlocked', newRequest);
@@ -310,6 +315,7 @@ const handleIncomingUserBooking = async (req, res) => {
   const bookingPayload = req.body || {};
   const bookingId = bookingPayload.booking_id || `BK${Math.floor(100000 + Math.random() * 900000)}`;
   const requestId = bookingPayload.request_id || `req_b_${bookingId}`;
+  const paymentId = bookingPayload.payment_id || bookingPayload.razorpay_payment_id || null;
   const partnerId = bookingPayload.partner_id || bookingPayload.receiver_id || '';
   const userId = bookingPayload.user_id || bookingPayload.sender_id || '';
   let partnerName = bookingPayload.partner_name || '';
@@ -350,6 +356,8 @@ const handleIncomingUserBooking = async (req, res) => {
     } catch (_) {}
   }
   if (!partnerName && partnerId === 'usr_203') partnerName = 'Priya Sharma';
+  const interest = bookingPayload.interest || bookingPayload.activity_name || bookingPayload.activity || (bookingPayload.meeting_info && (bookingPayload.meeting_info.activity || bookingPayload.meeting_info.type)) || 'Coffee';
+  const location = bookingPayload.location || (bookingPayload.meeting_info && (bookingPayload.meeting_info.location || bookingPayload.meeting_info.place)) || 'Jaipur';
   const date = bookingPayload.date || (bookingPayload.meeting_info && bookingPayload.meeting_info.date) || getISTDateString();
   const time = bookingPayload.time || (bookingPayload.meeting_info && bookingPayload.meeting_info.time) || '06:00 PM';
   const price = bookingPayload.amount || bookingPayload.price || 1;
@@ -390,6 +398,7 @@ const handleIncomingUserBooking = async (req, res) => {
   const requestItem = {
     request_id: requestId,
     booking_id: bookingId,
+    payment_id: paymentId,
     user_id: userId,
     partner_id: partnerId,
     partner_name: partnerName,
@@ -458,7 +467,7 @@ const handleIncomingUserBooking = async (req, res) => {
           updated_at = NOW()
         WHERE (booking_id IS NOT NULL AND booking_id != '' AND booking_id = ?)
            OR (request_id IS NOT NULL AND request_id != '' AND request_id = ?)
-      `, [bookingPayload.payment_id || null, partnerId, partnerId, partnerName, partnerName, bookingId, requestId]);
+      `, [paymentId, partnerId, partnerId, partnerName, partnerName, bookingId, requestId]);
 
       await db.query(`
         UPDATE withme_partner_bookings 
@@ -473,7 +482,7 @@ const handleIncomingUserBooking = async (req, res) => {
           updated_at = NOW()
         WHERE (booking_id IS NOT NULL AND booking_id != '' AND booking_id = ?)
            OR (request_id IS NOT NULL AND request_id != '' AND request_id = ?)
-      `, [bookingPayload.payment_id || null, partnerId, partnerId, partnerName, partnerName, bookingId, requestId]);
+      `, [paymentId, partnerId, partnerId, partnerName, partnerName, bookingId, requestId]);
     }
 
     // 2. Save / upsert into withme_partner_requests
@@ -498,6 +507,8 @@ const handleIncomingUserBooking = async (req, res) => {
   // Real-time socket delivery to partner — ONLY if booking is genuinely paid
   if (isPaid) {
     try {
+      emitToUser(partnerId, 'new_request', requestItem);
+      emitToUser(partnerId, 'incoming_request', requestItem);
       emitToUser(partnerId, 'payment_success', requestItem);
       emitToUser(partnerId, 'booking_confirmed', requestItem);
       emitToUser(partnerId, 'incoming_booking', requestItem);
@@ -658,6 +669,8 @@ const handlePaymentSuccessWebhook = async (req, res) => {
     };
 
     if (targetPartnerId) {
+      emitToUser(targetPartnerId, 'new_request', socketPayload);
+      emitToUser(targetPartnerId, 'incoming_request', socketPayload);
       emitToUser(targetPartnerId, 'payment_success', socketPayload);
       emitToUser(targetPartnerId, 'payment_completed', socketPayload);
       emitToUser(targetPartnerId, 'request_updated', socketPayload);

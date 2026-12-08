@@ -321,6 +321,62 @@ async function runTests() {
     assert.strictEqual(numData.bookings.length, 1);
     record('Partner ID mapping (numeric 68804 == usr_68804)', 'PASS', numRes.status, `bookings=${numData.bookings.length}`);
 
+    // TEST 10: POST /partner/incoming-booking preserves payment_id and is_accepted=0
+    const incBkRes = await fetch(`${BASE}/partner/incoming-booking`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        booking_id: 'BK990004',
+        request_id: 'req_b_BK990004',
+        partner_id: 'usr_68804',
+        user_id: '1000007',
+        payment_id: 'pay_IncBk004',
+        is_paid: true,
+        payment_status: 'PAID',
+        date: tomorrowIst,
+        time: '21:00',
+        activity: 'Coffee'
+      })
+    });
+    const incBkData = await incBkRes.json();
+    assert.strictEqual(incBkRes.status, 200);
+    assert.strictEqual(incBkData.data.payment_id, 'pay_IncBk004', 'incoming-booking must preserve payment_id');
+    assert.strictEqual(incBkData.data.is_accepted, 0, 'incoming-booking must start with is_accepted=0 so it appears in new_requests');
+    record('POST /partner/incoming-booking (preserves payment_id & is_accepted=0)', 'PASS', incBkRes.status, `payment_id=${incBkData.data.payment_id}, is_accepted=${incBkData.data.is_accepted}`);
+
+    // TEST 11: GET /partner/requests?status=PENDING includes CONFIRMED unaccepted paid requests
+    const pendReqRes = await fetch(`${BASE}/partner/requests?status=PENDING`, { headers: { Authorization: `Bearer ${token68804}` } });
+    const pendReqData = await pendReqRes.json();
+    assert.strictEqual(pendReqRes.status, 200);
+    assert.strictEqual(pendReqData.requests.some(r => r.request_id === 'req_b_BK990001'), true, 'Unaccepted paid request must appear in ?status=PENDING');
+    record('GET /partner/requests?status=PENDING (shows unaccepted paid requests)', 'PASS', pendReqRes.status, `count=${pendReqData.requests.length}`);
+
+    // TEST 12: POST /partner/incoming-request succeeds without ReferenceError and preserves payment_id + is_accepted=0
+    const incReqRes = await fetch(`${BASE}/partner/incoming-request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        request_id: 'req_b_BK990005',
+        booking_id: 'BK990005',
+        partner_id: 'usr_68804',
+        user_id: '1000007',
+        payment_id: 'pay_IncReq005',
+        is_paid: true,
+        payment_status: 'PAID',
+        date: tomorrowIst,
+        time: '19:30',
+        activity: 'Dinner',
+        location: 'Jaipur'
+      })
+    });
+    const incReqData = await incReqRes.json();
+    assert.strictEqual(incReqRes.status, 200);
+    assert.strictEqual(incReqData.data.payment_id, 'pay_IncReq005');
+    assert.strictEqual(incReqData.data.is_accepted, 0);
+    assert.strictEqual(incReqData.data.interest, 'Dinner');
+    assert.strictEqual(incReqData.data.location, 'Jaipur');
+    record('POST /partner/incoming-request (no crash, preserves payment_id & is_accepted=0)', 'PASS', incReqRes.status, `request_id=${incReqData.data.request_id}, payment_id=${incReqData.data.payment_id}`);
+
     console.log(`\nTOTAL: ${results.length} PASSED, 0 FAILED`);
   } catch (err) {
     console.error('❌ TEST FAILED:', err);
