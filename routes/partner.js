@@ -829,21 +829,21 @@ router.get('/home', authenticateToken, async (req, res) => {
       return res.status(404).json({ status: false, message: 'User not found', error_code: 'USER_NOT_FOUND' });
     }
 
-    // Fetch from MySQL (real-time, partner-specific)
+    // Fetch from MySQL (real-time, partner-specific; include both paid and pending/unpaid requests)
     const [dbRequests, dbBookings, dbTx] = await Promise.all([
-      fetchPartnerRequestsFromMysql(currentUserId),
-      fetchPartnerBookingsFromMysql(currentUserId),
+      fetchPartnerRequestsFromMysql(currentUserId, { includeUnpaid: true }),
+      fetchPartnerBookingsFromMysql(currentUserId, null, { includeUnpaid: true }),
       fetchPartnerTransactionsFromMysql(currentUserId)
     ]);
 
     console.log(`[PARTNER HOME] partnerId=${currentUserId}, total_db_requests=${dbRequests.length}`);
 
-    // Pending requests tab: ONLY requests that are NOT yet accepted and are genuinely paid!
+    // Pending requests tab: ALL requests not yet accepted (whether paid or unpaid)
     const newRequestsList = dbRequests
       .filter(r => {
         const s = String(r.status || 'PENDING').toUpperCase();
         const accepted = Number(r.is_accepted !== undefined ? r.is_accepted : (s === 'ACCEPTED' ? 1 : 0));
-        return accepted === 0 && r.is_paid === true && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED'].includes(s);
+        return accepted === 0 && !['ACCEPTED', 'REJECTED', 'DECLINED', 'CANCELLED', 'PAYMENT_FAILED', 'DUMMY_DATA'].includes(s);
       })
       .map(r => {
         const isPaid = Boolean(r.is_paid === true);
@@ -900,12 +900,12 @@ router.get('/home', authenticateToken, async (req, res) => {
         };
       });
 
-    // Upcoming bookings tab: ONLY genuinely paid bookings accepted by partner AND upcoming in IST (Asia/Kolkata)!
+    // Upcoming bookings tab: bookings accepted by partner AND upcoming in IST (Asia/Kolkata), paid or unpaid
     const upcomingBookingsList = dbBookings
       .filter(b => {
         const s = String(b.status || '').toUpperCase();
         const accepted = Number(b.is_accepted !== undefined ? b.is_accepted : (s === 'PENDING' ? 0 : 1));
-        return accepted === 1 && b.is_paid === true && ['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && s !== 'PENDING' && isBookingUpcomingIST(b.date, b.time);
+        return accepted === 1 && ['UPCOMING', 'CONFIRMED', 'ACCEPTED'].includes(s) && s !== 'PENDING' && isBookingUpcomingIST(b.date, b.time);
       })
       .map(b => {
         const isPaid = Boolean(b.is_paid === true);
@@ -1053,7 +1053,7 @@ const handleGetAllPartnerRequests = async (req, res) => {
     }
 
     const { status: filterStatus } = req.query;
-    const dbRequests = await fetchPartnerRequestsFromMysql(currentUserId);
+    const dbRequests = await fetchPartnerRequestsFromMysql(currentUserId, { includeUnpaid: true });
     if (!dbRequests || dbRequests.length === 0) {
       return res.status(200).json({
         success: true,
@@ -1607,7 +1607,7 @@ router.get(['/bookings', '/bookings/list'], authenticateToken, async (req, res) 
   try {
     const { status } = req.query;
     const currentUserId = String(req.user.user_id);
-    const dbBookings = await fetchPartnerBookingsFromMysql(currentUserId, status);
+    const dbBookings = await fetchPartnerBookingsFromMysql(currentUserId, status, { includeUnpaid: true });
 
     const list = dbBookings.map(b => {
       const isPaid = Boolean(b.is_paid === true);

@@ -80,6 +80,31 @@ const mockRequestsTable = [
     b_payment_id: null,
     resolved_sender_avatar: '',
     u_name: 'raja'
+  },
+  {
+    id: 91,
+    request_id: 'req_b_BK990006',
+    booking_id: 'BK990006',
+    user_id: '1000007',
+    partner_id: 'usr_68804',
+    partner_name: 'Vanshika',
+    sender_name: 'raja',
+    customer_name: 'raja',
+    activity: 'Walk',
+    date: tomorrowIst,
+    time: '17:00',
+    location: 'Park',
+    price: 200,
+    status: 'PENDING',
+    is_accepted: 0,
+    is_paid: 0,
+    payment_status: 'PENDING',
+    payment_id: null,
+    b_is_paid: null,
+    b_payment_status: null,
+    b_payment_id: null,
+    resolved_sender_avatar: '',
+    u_name: 'raja'
   }
 ];
 
@@ -243,6 +268,12 @@ async function runTests() {
     assert.strictEqual(homeUp.some(b => b.booking_id === 'BK327811'), false, 'Past BK327811 must NOT be in upcoming_bookings');
     assert.strictEqual(homeUp.some(b => b.booking_id === 'BK990002'), true, 'Future BK990002 MUST be in upcoming_bookings');
     assert.strictEqual(homeNew.some(r => r.request_id === 'req_b_BK990001'), true, 'Unaccepted paid req_b_BK990001 MUST be in new_requests');
+    assert.strictEqual(homeNew.some(r => r.request_id === 'req_b_BK990006'), true, 'Unaccepted unpaid req_b_BK990006 MUST also be in new_requests');
+    const unpaidHomeReq = homeNew.find(r => r.request_id === 'req_b_BK990006');
+    assert.strictEqual(unpaidHomeReq.is_paid, false);
+    assert.strictEqual(unpaidHomeReq.payment_status, 'PENDING');
+    assert.strictEqual(unpaidHomeReq.can_chat, false);
+    assert.strictEqual(unpaidHomeReq.chat_status, 'LOCKED');
     const bk990002Home = homeUp.find(b => b.booking_id === 'BK990002');
     assert.strictEqual(bk990002Home.is_paid, true);
     assert.strictEqual(bk990002Home.can_chat, true);

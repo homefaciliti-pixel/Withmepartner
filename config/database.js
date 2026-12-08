@@ -1224,12 +1224,14 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
   }
 
   const placeholders = idList.map(() => '?').join(', ');
-  const conditions = [`r.partner_id IN (${placeholders})`];
+  const conditions = [
+    `r.partner_id IN (${placeholders})`,
+    "r.status NOT IN ('CANCELLED', 'Cancelled', 'PAYMENT_FAILED', 'DUMMY_DATA')"
+  ];
 
-  // Filter out unpaid, failed, and dummy data unless explicitly requested
+  // Filter out unpaid records unless explicitly requested
   if (!options.includeUnpaid) {
     conditions.push("((r.is_paid = 1 AND UPPER(r.payment_status) = 'PAID') OR (b.is_paid = 1 AND UPPER(b.payment_status) = 'PAID'))");
-    conditions.push("r.status NOT IN ('CANCELLED', 'PAYMENT_FAILED', 'DUMMY_DATA')");
   }
 
   const sql = `
@@ -1255,7 +1257,7 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
     return [];
   }
 
-  return rows.map(r => {
+  const mapped = rows.map(r => {
     const effectivePaymentId = (r.payment_id && String(r.payment_id).trim() !== '') ? r.payment_id : (r.b_payment_id || null);
     const effectiveIsPaid = (r.is_paid == 1 || r.is_paid === true || r.is_paid === '1' || r.b_is_paid == 1 || r.b_is_paid === true || r.b_is_paid === '1') ? 1 : 0;
     const effectivePayStatus = String(r.payment_status || '').toUpperCase() === 'PAID'
@@ -1336,6 +1338,8 @@ async function fetchPartnerRequestsFromMysql(partnerId, options = {}) {
       }
     };
   });
+
+  return options.includeUnpaid ? mapped : mapped.filter(r => r.is_paid === true);
 }
 
 /**
@@ -1444,13 +1448,15 @@ async function fetchPartnerBookingsFromMysql(partnerId, statusFilter, options = 
   }
 
   const placeholders = idList.map(() => '?').join(', ');
-  const conditions = [`b.partner_id IN (${placeholders})`];
+  const conditions = [
+    `b.partner_id IN (${placeholders})`,
+    "b.status NOT IN ('Cancelled', 'CANCELLED', 'PAYMENT_FAILED', 'DUMMY_DATA')"
+  ];
   const params = [...idList];
 
-  // Exclude unpaid, failed, and dummy data unless explicitly requested
+  // Exclude unpaid records unless explicitly requested
   if (!options.includeUnpaid) {
     conditions.push("((b.is_paid = 1 AND UPPER(b.payment_status) = 'PAID') OR (r.is_paid = 1 AND UPPER(r.payment_status) = 'PAID'))");
-    conditions.push("b.status NOT IN ('Cancelled', 'CANCELLED', 'PAYMENT_FAILED', 'DUMMY_DATA')");
   }
 
   const normalizedFilter = statusFilter ? String(statusFilter).trim().toLowerCase() : 'all';
