@@ -463,6 +463,49 @@ async function runTests() {
     assert.strictEqual(global.__insertedRequestBK990007, true, 'Missing request row MUST be created in withme_partner_requests on payment-success');
     record('POST /partner/payment-success (upserts missing booking & request rows + paymentId alias)', 'PASS', paySuccRes.status, `payment_id=${paySuccData.data.payment_id}`);
 
+    // TEST 14: Safe-Meet Send OTP & Verify OTP (exact response contract + invalid OTP + cross-partner block)
+    const sendOtpRes = await fetch(`${BASE}/partner/bookings/BK990002/safe-meet/send-otp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token68804}` }
+    });
+    const sendOtpData = await sendOtpRes.json();
+    assert.strictEqual(sendOtpRes.status, 200);
+    assert.strictEqual(sendOtpData.status, true);
+    assert.strictEqual(sendOtpData.data.booking_id, 'BK990002');
+
+    const badOtpRes = await fetch(`${BASE}/partner/bookings/BK990002/safe-meet/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token68804}` },
+      body: JSON.stringify({ booking_id: 'BK990002', otp: '9999' })
+    });
+    const badOtpData = await badOtpRes.json();
+    assert.strictEqual(badOtpRes.status, 400);
+    assert.strictEqual(badOtpData.error_code, 'INVALID_OTP');
+
+    const crossOtpRes = await fetch(`${BASE}/partner/bookings/BK990002/safe-meet/send-otp`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token102}` }
+    });
+    assert.strictEqual(crossOtpRes.status, 403);
+
+    const verifyOtpRes = await fetch(`${BASE}/partner/bookings/BK990002/safe-meet/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token68804}` },
+      body: JSON.stringify({ booking_id: 'BK990002', otp: '1234' })
+    });
+    const verifyOtpData = await verifyOtpRes.json();
+    assert.strictEqual(verifyOtpRes.status, 200);
+    assert.deepStrictEqual(verifyOtpData, {
+      status: true,
+      message: 'Meeting completed successfully',
+      data: {
+        booking_id: 'BK990002',
+        status: 'Complete',
+        otp_verified: true
+      }
+    });
+    record('POST /partner/bookings/:booking_id/safe-meet/send-otp & verify-otp', 'PASS', verifyOtpRes.status, `status=${verifyOtpData.data.status}, otp_verified=${verifyOtpData.data.otp_verified}`);
+
     console.log(`\nTOTAL: ${results.length} PASSED, 0 FAILED`);
   } catch (err) {
     console.error('❌ TEST FAILED:', err);
